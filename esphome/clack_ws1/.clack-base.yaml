@@ -1745,7 +1745,6 @@ sensor:
     name: ${clack_percent_l_left}
     icon: mdi:water-percent
     unit_of_measurement: "%"
-    device_class: water
     state_class: measurement
     accuracy_decimals: 1
     update_interval: ${watermeter_update_interval}
@@ -1760,7 +1759,6 @@ sensor:
     name: ${clack_percent_time_left}
     icon: mdi:progress-clock
     unit_of_measurement: "%"
-    device_class: duration
     state_class: measurement
     accuracy_decimals: 1
     update_interval: 600s
