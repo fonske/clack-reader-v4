@@ -17,6 +17,7 @@ sensor:
         - lambda: |-
             ESP_LOGI("main", "Raw value of 'clack_flow_rate': %f", id(clack_flow_rate).get_raw_state());
             ESP_LOGI("main", "Filtered value of 'clack_flow_rate': %f", id(clack_flow_rate).state);
+        - component.update: clack_gpm
     timeout: 6.5s
     icon: mdi:waves-arrow-right
     unit_of_measurement: L/min # Gallons GPM or Liters per minute 

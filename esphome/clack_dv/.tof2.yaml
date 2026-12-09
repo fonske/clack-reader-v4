@@ -3,9 +3,9 @@
 ## https://shop.m5stack.com/products/time-of-flight-distance-unit-vl53l1x
 
 external_components:
-  - source: github://mrtoy-me/esphome-vl53l1x@main
+  - source: github://mrtoy-me/esphome-vl53l1x@b418c1cae18aa59e76210d206c977963ee023887
     components: [ vl53l1x ]
-    refresh: 0s
+    refresh: 1d
 
 sensor:
   # VL53L1X TOF
@@ -38,12 +38,7 @@ sensor:
         return id(vl53l1x_raw_distance).state;
       }
     filters:
-      - lambda: |-
-          if (isnan(x)) {
-            return 0;
-          } else {
-            return x;
-          }
+      - lambda: 'if (isnan(x)) return NAN;'
       - lambda: return x/10;
       - clamp:
           min_value: 0.0

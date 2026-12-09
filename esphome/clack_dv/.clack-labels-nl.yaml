@@ -61,6 +61,10 @@ substitutions:
   clack_resinclean_last: Harscleaner op
   clack_saltfill_last: Zout bijgevuld op
   clack_cycle_step: Cyclus stap
+  clack_cycle_error: Cyclus fout
+  clack_cycle_diagnostics: Cyclusdiagnostiek
+  clack_reset_cycle_fault: Cyclusfout resetten
+  clack_reset_water_meter: Watermeter resetten
   clack_use_tst_but: Testknop verbruik pulse
   clack_resinclean_reset_button: Harsclean reset
   clack_regen_stop_script: Testknop Regen stop

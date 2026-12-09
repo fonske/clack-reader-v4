@@ -22,6 +22,21 @@ utility_meter:
 #AUTOMATIONS
 #-----------
 automation:
+  - id: regeneration_fault_notify
+    alias: Ontharder - Regeneratie foutmelding
+    description: ''
+    trigger:
+    - platform: state
+      entity_id: sensor.clack_cyclus_stap
+      to: Fault
+    action:
+    - action: notify.mobile_app_iphone_van_a_c_a
+      data:
+        title: "Fout ontharder"
+        message: "Regeneratie gestopt: {{ states('sensor.clack_cyclus_fout') }}"
+    initial_state: 'true'
+    mode: restart
+
   #------------------------------------------------------------------
   # Extra optie: Zout niveau alarm
   # Vul je eigen mobile_app_iphone_van_xxx in. (als voorbeeld)            

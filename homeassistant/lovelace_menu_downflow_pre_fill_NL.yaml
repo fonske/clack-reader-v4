@@ -266,6 +266,10 @@
           - entity: button.clack_harsclean_reset
             name: Reset harscleaner
           - entity: button.clack_testknop_regen_stop
+          - entity: button.clack_reset_cycle_fault
+          - entity: button.clack_reset_water_meter
+          - entity: sensor.clack_cyclus_fout
+          - entity: sensor.cycle_diagnostics
             name: Test knop Regen stop
           - entity: button.clack_testknop_verbruik_pulse
             name: Test knop verbruik pulse

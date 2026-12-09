@@ -17,12 +17,7 @@ sensor:
     update_interval: 10s
     long_range: false
     filters:
-      - lambda: |-
-          if (isnan(x)) {
-            return 0;
-          } else {
-            return x;
-          }
+      - lambda: 'if (isnan(x)) return NAN;'
       - lambda: return x*100;
       - clamp:
           min_value: 0.0

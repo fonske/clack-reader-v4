@@ -1,11 +1,11 @@
 one_wire:
   - platform: gpio
-    pin: GPIO2
+    pin: ${tds_one_wire_pin}
 
 sensor:
  # Temperature In °C
   - platform: dallas_temp
-    address: 0xcc0b228090731328
+    address: ${tds_temperature_address}
     name: "TDS temp"
     id: probe01
     accuracy_decimals: 1
@@ -15,7 +15,7 @@ sensor:
 
 # Temperature Compensated Voltage
   - platform: adc
-    pin: GPIO01
+    pin: ${tds_adc_pin}
     name: "TDS raw Volt"
     id: tds_raw_v
     attenuation: 6db
