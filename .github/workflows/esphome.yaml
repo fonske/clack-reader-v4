@@ -1,0 +1,29 @@
+name: ESPHome WS1 USA
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tof: [tof1, tof2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install ESPHome
+        run: python -m pip install -r esphome/requirements.txt
+      - name: Configure test device
+        working-directory: esphome
+        env:
+          TOF: ${{ matrix.tof }}
+        run: |
+          printf 'wifi_ssid: "ci-test"\nwifi_password: "ci-test-password"\n' > secrets.yaml
+          sed "s/\\.tof2\\.yaml/.${TOF}.yaml/" clack-ci.yaml > clack-ci-selected.yaml
+      - name: Compile
+        run: esphome compile esphome/clack-ci-selected.yaml

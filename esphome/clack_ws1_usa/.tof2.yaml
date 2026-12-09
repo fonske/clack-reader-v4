@@ -3,9 +3,31 @@
 ## https://shop.m5stack.com/products/time-of-flight-distance-unit-vl53l1x
 
 external_components:
-  - source: github://mrtoy-me/esphome-vl53l1x@main
+  - source: github://mrtoy-me/esphome-vl53l1x@b418c1cae18aa59e76210d206c977963ee023887
     components: [ vl53l1x ]
-    refresh: 0s
+    refresh: 1d
+
+globals:
+  - id: salt_sensor_last_read
+    type: uint32_t
+    initial_value: '0'
+  - id: salt_sensor_seen
+    type: bool
+    initial_value: 'false'
+
+binary_sensor:
+  - platform: template
+    name: "Salt sensor fault"
+    id: clack_salt_sensor_fault
+    entity_category: diagnostic
+    lambda: |-
+      if (id(salt_sensor_seen) && millis() - id(salt_sensor_last_read) > 150000)
+        id(salt_sensor_seen) = false;
+      return !id(salt_sensor_seen) ||
+          !id(vl53l1x_range_status).has_state() ||
+          !isfinite(id(vl53l1x_range_status).state) ||
+          id(vl53l1x_range_status).state > 0 ||
+          !isfinite(id(vl53l1x_raw_distance).state);
 
 sensor:
   # VL53L1X TOF
@@ -17,6 +39,10 @@ sensor:
     distance:
       # name: My Raw Distance # comment out if not needed in HA UI
       id: vl53l1x_raw_distance
+      on_raw_value:
+        - lambda: |-
+            id(salt_sensor_last_read) = millis();
+            id(salt_sensor_seen) = true;
     range_status:
       # name: My Range Status # comment out if not needed in HA UI
       id: vl53l1x_range_status
@@ -32,18 +58,16 @@ sensor:
     icon: mdi:ruler
     internal: false
     lambda: |-
-      if (id(vl53l1x_range_status).state > 0) {
+      if (!id(salt_sensor_seen) || millis() - id(salt_sensor_last_read) > 150000 ||
+          !id(vl53l1x_range_status).has_state() ||
+          !isfinite(id(vl53l1x_range_status).state) ||
+          id(vl53l1x_range_status).state > 0 ||
+          !isfinite(id(vl53l1x_raw_distance).state)) {
         return NAN;
       } else {
         return id(vl53l1x_raw_distance).state;
       }
     filters:
-      - lambda: |-
-          if (isnan(x)) {
-            return 0;
-          } else {
-            return x;
-          }
       - lambda: return x/10;
       - clamp:
           min_value: 0.0
@@ -53,7 +77,10 @@ sensor:
       - lambda: return (x* 0.39370079); # cm to inch
     on_value:
       then:
-        - sensor.template.publish:
-            id: clack_distance
-            state: !lambda |-
-              return id(distance_in).state;
+        - if:
+            condition:
+              lambda: 'return isfinite(x);'
+            then:
+              - sensor.template.publish:
+                  id: clack_distance
+                  state: !lambda 'return x;'

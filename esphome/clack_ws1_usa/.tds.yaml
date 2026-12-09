@@ -1,0 +1,33 @@
+# Optional TDS probe. Provide the pins and Dallas sensor address as substitutions.
+one_wire:
+  - platform: gpio
+    pin: ${tds_one_wire_pin}
+
+sensor:
+  - platform: dallas_temp
+    id: clack_tds_temperature
+    name: "TDS temperature"
+    address: ${tds_temperature_address}
+
+  - platform: adc
+    id: clack_tds_voltage
+    pin: ${tds_adc_pin}
+    attenuation: 6db
+    update_interval: 5s
+    internal: true
+
+  - platform: template
+    name: "TDS"
+    icon: mdi:water-opacity
+    unit_of_measurement: ppm
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      const float temperature = id(clack_tds_temperature).state;
+      const float voltage = id(clack_tds_voltage).state;
+      const float correction = 1.0f + 0.02f * (temperature - 25.0f);
+      if (!isfinite(temperature) || !isfinite(voltage) || correction <= 0.0f) {
+        return NAN;
+      }
+      const float v = voltage / correction;
+      return (133.42f * v * v * v - 255.86f * v * v + 857.39f * v) * 0.5f;

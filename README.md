@@ -13,7 +13,7 @@
 - **ws1_usa**: Clack WS1 valve with gallons and inches (US version)
 - **ws1_no_tof**: Clack WS1 valve without the TOF sensor code (in case of TOF failure/damaged by water)
 
-Remark: Make sure to copy water_flow_gallons.h and tof_vl53l1x.h to your ESPHome directory before compiling the clack.yaml
+The WS1 USA package uses ESPHome's pulse meter and the external VL53L1X component; it does not require the old `water_flow_gallons.h` or `tof_vl53l1x.h` headers.
 There have been some bigger updates to the latest code: added L/min and alarm, also lovelace Home Assistant menu has been updated.
 
 Remark2: 6 august 2024: Added history regeneration and test button motor pulse to step through regeneration (with time delays stil working between steps)
@@ -32,6 +32,17 @@ Both with or without the 2nd backwash programmed  (between brine and rinse)
 Help: Please open a issue on this git project.
 
 ![Example](/readme/pcb_transp.png)
+
+## WS1 USA diagnostics and calibration
+
+- The **Last motor pulse timeout** diagnostic reports a missed motor pulse. Timeouts remain warnings: the existing cycle continues as before.
+- If saved cycle flags indicate that a cycle was active at restart, the reader reports `Interrupted` and retains its regeneration block. Check the physical valve before using the regeneration stop button to clear it. A sudden power loss can occur before flags are saved.
+- The salt sensor fault diagnostic indicates invalid, unavailable, or stale range readings. Invalid readings do not replace the last valid salt level.
+- For flow calibration, stop the flow and wait for the flow rate to report zero (up to 30 seconds), press **Start flow calibration**, measure a known volume of water, enter it in **Calibration volume**, wait for flow to report zero again, and press **Finish flow calibration**. Regeneration cancels an active calibration.
+- When the tank is actually full or empty, use the corresponding salt-distance calibration button. Check that the other distance setting is already valid.
+- The **Softener events** entity reports regeneration, leakage, motor-timeout, salt-fill, and resin-cleaning events. A cycle that reaches the end after a motor timeout reports `regeneration_unconfirmed`, not `regeneration_completed`; the valve should be inspected.
+- `.tds.yaml` is optional and disabled by default. To use it, include the package and define `tds_one_wire_pin`, `tds_adc_pin`, and `tds_temperature_address` for the installed hardware. Validate the TDS reading against a calibrated meter.
+- For local development, use local package includes as shown below; the remote package option fetches upstream and does not include local edits. CI compiles both TOF variants.
 
 
 ## Setup
@@ -54,8 +65,7 @@ substitutions:
   tank_percentage_update_interval: 600s
   clack_height_update_interval: 600s
 
-### In order to use other language fix clack-label filename below:
-### Currently supported languages are: en (English), nl (Dutch) and fr (French).
+### The WS1 USA package currently includes English labels.
 ### ESP32-Atom-s3 is a M5STACK Atom s3 lite
 ### tof1 is a VL53L0X M5stack. Distance measure up to 2 mtr. I2C grove cable max 5 mtr length
 ### tof2 is a VL53L1X M5stack (ToF4M). Distance measure up to 4 mtr. I2C grove cable max 2 mtr length
@@ -102,13 +112,17 @@ wifi:
   # Enable fallback hotspot (captive portal) in case wifi connection fails
   ap:
     ssid: "${name}"
-    password: "configesp"
+    password: !secret clack_ap_password
     ap_timeout: 15s
 
-# Enable Over The Air Updates
+# Protect the API and native OTA with the same ESPHome encryption key.
+api:
+  encryption:
+    key: !secret clack_api_key
+
 ota:
   platform: esphome
-#  password: !secret clack_ota_password
+  encryption:
 
 # Enable captive portal
 captive_portal:
@@ -129,14 +143,20 @@ logger:
 # Enable Web server.
 web_server:
   port: 80
+  ota: false
+  auth:
+    type: digest
+    username: !secret clack_web_username
+    password: !secret clack_web_password
 ```
 
 ## Installation
 You will first need to do a manual installation by putting the clack.yaml file into your ESPHome folder then using the modern format in ESPHome to get a local copy of the firmware and finally use https://web.esphome.io/ to install over USB.
-Also copy the files tof_vl53l1x.h and water_flow_gallons.h to you're ESPHome directory as they are needed for the flow meter calculation and distance TOF sensor.
+The WS1 USA package uses ESPHome's pulse meter and external VL53L1X component; no custom headers are needed.
+Add `wifi_ssid`, `wifi_password`, `clack_ap_password`, `clack_api_key`, `clack_web_username`, and `clack_web_password` to your private ESPHome secrets file. The API key must be an ESPHome-compatible encryption key and must also be supplied to Home Assistant. Do not commit credentials; an ignore rule does not protect a file already tracked by Git.
 
 ### Method
-Download a copy of this code and place it in your ESPHome folder. Also place the clack.yaml - secrets.yaml - water_flow_gallons.h and tof_vl53l1x.h into the ESPHome folder, ensuring to change the secrets.yaml details to your own credentials.
+Download a copy of this code and place it in your ESPHome folder. Configure `clack.yaml` and the private `secrets.yaml` for your device.
 
 From your ESPHome dashboard, create a local copy of the clack firmware (bin file) by clicking the three dots > Install > Manual Download > Modern Format
 

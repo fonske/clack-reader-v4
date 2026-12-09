@@ -233,6 +233,22 @@
             name: Regeneration mode
           - entity: number.clack_set_pulse_per_gallon
             name: Set pulse per gallon
+          - entity: number.clack_calibration_volume
+            name: Calibration volume
+          - entity: button.clack_start_flow_calibration
+            name: Start flow calibration
+          - entity: button.clack_finish_flow_calibration
+            name: Finish flow calibration
+          - entity: button.clack_calibrate_full_salt_distance
+            name: Calibrate full salt distance
+          - entity: button.clack_calibrate_empty_salt_distance
+            name: Calibrate empty salt distance
+          - entity: binary_sensor.clack_salt_sensor_fault
+            name: Salt sensor fault
+          - entity: sensor.clack_last_motor_pulse_timeout
+            name: Last motor pulse timeout
+          - entity: sensor.clack_last_motor_pulse
+            name: Last motor pulse
           - entity: number.clack_delay_leakage_alarm
             name: Delay water leakage alarm
           - entity: number.clack_chlorinator_active_time

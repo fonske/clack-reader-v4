@@ -36,6 +36,31 @@ api:
               return id(last_distance_in).state;
 
 globals:
+  - id: last_motor_timeout
+    type: std::string
+    initial_value: '"None"'
+    restore_value: no
+
+  - id: motor_timeout_in_cycle
+    type: bool
+    initial_value: 'false'
+    restore_value: no
+
+  - id: last_motor_pulse_time
+    type: int
+    initial_value: '0'
+    restore_value: no
+
+  - id: calibration_start_pulses
+    type: uint32_t
+    initial_value: '0'
+    restore_value: no
+
+  - id: calibration_active
+    type: bool
+    initial_value: 'false'
+    restore_value: no
+
   - id: totalWaterUsage
     type: float
     restore_value: yes
@@ -194,10 +219,35 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+event:
+  - platform: template
+    name: "Softener events"
+    id: clack_events
+    event_types:
+      - regeneration_started
+      - regeneration_completed
+      - regeneration_unconfirmed
+      - regeneration_stopped
+      - motor_timeout
+      - leakage_detected
+      - leakage_cleared
+      - resin_cleaned
+      - salt_filled
+
 script:
 ###  On reboot or powerloss of the esp, set the time left, last regeneration time, and capacity counters
   - id: on_boot
     then:
+      - lambda: |-
+          id(motor_run) = false;
+          if (id(wait_on_delay) || id(water_meter_freeze)) {
+            id(cycle_step) = "Interrupted";
+            ESP_LOGW("clack", "Regeneration was interrupted by a restart; inspect the valve before resetting the cycle");
+          } else {
+            id(cycle_step) = "Idle";
+          }
+          id(start_time) = 0;
+          id(start_time_total) = 0;
       - component.update: clack_saltfill_last  # add old date to dashboard when boot
       - component.update: clack_resinclean_last # add old date to dashboard when boot
       - component.update: clack_regeneration_last # add old date to dashboard when boot
@@ -210,7 +260,7 @@ script:
       - text_sensor.template.publish:
             id: clack_cycle_step
             state: !lambda |-
-              return id(cycle_step) = "Idle";
+              return id(cycle_step);
       - component.update: clack_save_total_gallons_used
       - component.update: clack_save_total_time_used
       - component.update: clack_backwash_time
@@ -234,7 +284,12 @@ script:
           state: !lambda |-
             const float max_distance = id(clack_saltlevel_height_max).state; // height in inch to lowest level
             const float min_distance = id(clack_saltlevel_height_min).state; // height in inch to highest level
-            return int((1/((max_distance - min_distance)/id(clack_height).state))*100);
+            if (!isfinite(max_distance) || !isfinite(min_distance) ||
+                !isfinite(id(clack_height).state) || max_distance <= min_distance) {
+              ESP_LOGW("clack", "Invalid salt level calibration or measurement");
+              return NAN;
+            }
+            return (id(clack_height).state / (max_distance - min_distance)) * 100.0f;
       - text_sensor.template.publish:
           id: clack_fill_salt
           state: !lambda |-
@@ -248,23 +303,35 @@ script:
   - id: check_leakage
     mode: restart
     then:
+      - delay: !lambda "return id(duration_leakage) * 60 * 1000;"
       - if:
           condition:
             binary_sensor.is_on: clack_water_flowing
           then:
-            # Use a lambda expression to return the delay in milliseconds
-            - delay: !lambda "return id(duration_leakage) * 60 * 1000;"
             - lambda: 'id(leakage_detected) = true;'
-            - wait_until:
-                condition:
-                  binary_sensor.is_off: clack_water_flowing
-                timeout: 20s
-            - lambda: 'id(leakage_detected) = false;'
+            - event.trigger:
+                id: clack_events
+                event_type: leakage_detected
+
+  - id: report_motor_timeout
+    then:
+      - lambda: |-
+          id(last_motor_timeout) = id(cycle_step);
+          id(motor_timeout_in_cycle) = true;
+          ESP_LOGW("clack", "Motor pulse timeout during %s; continuing the configured cycle", id(cycle_step).c_str());
+      - component.update: clack_last_motor_timeout
+      - event.trigger:
+          id: clack_events
+          event_type: motor_timeout
 
 ###  Define a script that sets a motor run to simulate steps.
   - id: clack_motor_run
     then:
-      - lambda: 'id(motor_run) = true;'
+      - lambda: |-
+          id(motor_run) = true;
+          if (id(sntp_time).now().is_valid()) {
+            id(last_motor_pulse_time) = id(sntp_time).now().timestamp;
+          }
       - delay: 100ms 
       - lambda: 'id(motor_run) = false;'
 
@@ -280,6 +347,7 @@ script:
   - id: chlorinator_stop
     mode: restart
     then:
+      - script.stop: chlorinator_start
       - switch.turn_off: chlorinator_relay
 
 ###  Define a script that resets the watermeter during regeneration
@@ -298,6 +366,10 @@ script:
   - id: cycle_steps_4cycle_post
     mode: single
     then:
+      - lambda: 'id(motor_timeout_in_cycle) = false;'
+      - event.trigger:
+          id: clack_events
+          event_type: regeneration_started
       - lambda: 'id(wait_on_delay) = true;'
       - lambda: 'id(water_meter_freeze) = true;'
       ################
@@ -313,6 +385,10 @@ script:
           value: !lambda |-
             char str[32];
             int64_t regen_last_time = id(regen_last);
+            if (regen_last_time <= 0 || !id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot calculate operation time without a valid previous regeneration and clock");
+              return std::string("Unknown");
+            }
             int64_t current_time = id(sntp_time).now().timestamp;
             int64_t total_hours = (current_time - regen_last_time) / 3600;
             int days = total_hours / 24;
@@ -328,11 +404,19 @@ script:
       - globals.set:
           id: regen_last
           value: !lambda |-
-            return id(sntp_time).now().timestamp;   
+            if (!id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot record regeneration time: clock is not synchronized");
+              return 0;
+            }
+            return static_cast<int>(id(sntp_time).now().timestamp);
       - text_sensor.template.publish:
           id: clack_regeneration_last
           state: !lambda |-
             char str[32];
+            if (!id(sntp_time).now().is_valid()) {
+              id(regen_date_last) = "Unknown";
+              return id(regen_date_last);
+            }
             time_t currTime = id(sntp_time).now().timestamp;
             strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
             id(regen_date_last) = str;
@@ -351,6 +435,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ###############################################
       ## store Backwash time         
       - globals.set:
@@ -376,6 +465,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 3600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Brine time         
       - globals.set:
           id: save_brine_time
@@ -399,6 +493,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Rinse time         
       - globals.set:
           id: save_rinse_time
@@ -417,6 +516,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Fill time         
       - globals.set:
           id: save_fill_time
@@ -429,6 +533,17 @@ script:
           value: !lambda |-
             return id(run_time_total);
       - component.update: clack_total_run_time
+      - if:
+          condition:
+            lambda: 'return id(motor_timeout_in_cycle);'
+          then:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_unconfirmed
+          else:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_completed
       # Idle
       - text_sensor.template.publish:
             id: clack_cycle_step
@@ -448,6 +563,10 @@ script:
   - id: cycle_steps_5cycle_post
     mode: single
     then:
+      - lambda: 'id(motor_timeout_in_cycle) = false;'
+      - event.trigger:
+          id: clack_events
+          event_type: regeneration_started
       - lambda: 'id(wait_on_delay) = true;'
       - lambda: 'id(water_meter_freeze) = true;'
       ## store used gallons
@@ -462,6 +581,10 @@ script:
           value: !lambda |-
             char str[32];
             int64_t regen_last_time = id(regen_last);
+            if (regen_last_time <= 0 || !id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot calculate operation time without a valid previous regeneration and clock");
+              return std::string("Unknown");
+            }
             int64_t current_time = id(sntp_time).now().timestamp;
             int64_t total_hours = (current_time - regen_last_time) / 3600;
             int days = total_hours / 24;
@@ -477,11 +600,19 @@ script:
       - globals.set:
           id: regen_last
           value: !lambda |-
-            return id(sntp_time).now().timestamp;   
+            if (!id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot record regeneration time: clock is not synchronized");
+              return 0;
+            }
+            return static_cast<int>(id(sntp_time).now().timestamp);
       - text_sensor.template.publish:
           id: clack_regeneration_last
           state: !lambda |-
             char str[32];
+            if (!id(sntp_time).now().is_valid()) {
+              id(regen_date_last) = "Unknown";
+              return id(regen_date_last);
+            }
             time_t currTime = id(sntp_time).now().timestamp;
             strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
             id(regen_date_last) = str;
@@ -500,6 +631,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Backwash time         
       - globals.set:
           id: save_backwash_time
@@ -523,6 +659,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 3600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Brine time         
       - globals.set:
           id: save_brine_time
@@ -546,6 +687,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
        ## store Backwash2 time         
       - globals.set:
           id: save_backwash2_time
@@ -564,6 +710,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Rinse time         
       - globals.set:
           id: save_rinse_time
@@ -582,6 +733,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Fill time         
       - globals.set:
           id: save_fill_time
@@ -594,6 +750,17 @@ script:
           value: !lambda |-
             return id(run_time_total);
       - component.update: clack_total_run_time
+      - if:
+          condition:
+            lambda: 'return id(motor_timeout_in_cycle);'
+          then:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_unconfirmed
+          else:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_completed
       # Idle
       - text_sensor.template.publish:
             id: clack_cycle_step
@@ -614,6 +781,10 @@ script:
   - id: cycle_steps_4cycle_pre
     mode: single
     then:
+      - lambda: 'id(motor_timeout_in_cycle) = false;'
+      - event.trigger:
+          id: clack_events
+          event_type: regeneration_started
       - lambda: 'id(wait_on_delay) = true;'
       # Step 1: Fill - keep running water meter
       - text_sensor.template.publish:
@@ -628,6 +799,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Fill time         
       - globals.set:
           id: save_fill_time
@@ -646,6 +822,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 14500s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       - globals.set:
           id: save_service_time
           value: !lambda |-
@@ -665,6 +846,10 @@ script:
           value: !lambda |-
             char str[32];
             int64_t regen_last_time = id(regen_last);
+            if (regen_last_time <= 0 || !id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot calculate operation time without a valid previous regeneration and clock");
+              return std::string("Unknown");
+            }
             int64_t current_time = id(sntp_time).now().timestamp;
             int64_t total_hours = (current_time - regen_last_time) / 3600;
             int days = total_hours / 24;
@@ -680,11 +865,19 @@ script:
       - globals.set:
           id: regen_last
           value: !lambda |-
-            return id(sntp_time).now().timestamp;   
+            if (!id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot record regeneration time: clock is not synchronized");
+              return 0;
+            }
+            return static_cast<int>(id(sntp_time).now().timestamp);
       - text_sensor.template.publish:
           id: clack_regeneration_last
           state: !lambda |-
             char str[32];
+            if (!id(sntp_time).now().is_valid()) {
+              id(regen_date_last) = "Unknown";
+              return id(regen_date_last);
+            }
             time_t currTime = id(sntp_time).now().timestamp;
             strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
             id(regen_date_last) = str;
@@ -703,6 +896,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Backwash time         
       - globals.set:
           id: save_backwash_time
@@ -726,6 +924,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 3600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Brine time         
       - globals.set:
           id: save_brine_time
@@ -744,6 +947,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Rinse time         
       - globals.set:
           id: save_rinse_time
@@ -756,6 +964,17 @@ script:
           value: !lambda |-
             return id(run_time_total);
       - component.update: clack_total_run_time
+      - if:
+          condition:
+            lambda: 'return id(motor_timeout_in_cycle);'
+          then:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_unconfirmed
+          else:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_completed
       # Idle
       - text_sensor.template.publish:
             id: clack_cycle_step
@@ -775,6 +994,10 @@ script:
   - id: cycle_steps_5cycle_pre
     mode: single
     then:
+      - lambda: 'id(motor_timeout_in_cycle) = false;'
+      - event.trigger:
+          id: clack_events
+          event_type: regeneration_started
       - lambda: 'id(wait_on_delay) = true;'
       # Step 1: Fill - keep running water meter
       - text_sensor.template.publish:
@@ -789,6 +1012,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Fill time         
       - globals.set:
           id: save_fill_time
@@ -807,6 +1035,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 14500s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       - globals.set:
           id: save_service_time
           value: !lambda |-
@@ -826,6 +1059,10 @@ script:
           value: !lambda |-
             char str[32];
             int64_t regen_last_time = id(regen_last);
+            if (regen_last_time <= 0 || !id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot calculate operation time without a valid previous regeneration and clock");
+              return std::string("Unknown");
+            }
             int64_t current_time = id(sntp_time).now().timestamp;
             int64_t total_hours = (current_time - regen_last_time) / 3600;
             int days = total_hours / 24;
@@ -841,11 +1078,19 @@ script:
       - globals.set:
           id: regen_last
           value: !lambda |-
-            return id(sntp_time).now().timestamp;   
+            if (!id(sntp_time).now().is_valid()) {
+              ESP_LOGW("clack", "Cannot record regeneration time: clock is not synchronized");
+              return 0;
+            }
+            return static_cast<int>(id(sntp_time).now().timestamp);
       - text_sensor.template.publish:
           id: clack_regeneration_last
           state: !lambda |-
             char str[32];
+            if (!id(sntp_time).now().is_valid()) {
+              id(regen_date_last) = "Unknown";
+              return id(regen_date_last);
+            }
             time_t currTime = id(sntp_time).now().timestamp;
             strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
             id(regen_date_last) = str;
@@ -864,6 +1109,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Backwash time         
       - globals.set:
           id: save_backwash_time
@@ -887,6 +1137,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 3600s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Brine time         
       - globals.set:
           id: save_brine_time
@@ -910,6 +1165,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
        ## store Backwash2 time         
       - globals.set:
           id: save_backwash2_time
@@ -928,6 +1188,11 @@ script:
           condition:
             binary_sensor.is_on: bin_sens_motor_run
           timeout: 1000s
+      - if:
+          condition:
+            binary_sensor.is_off: bin_sens_motor_run
+          then:
+            - script.execute: report_motor_timeout
       ## store Rinse time         
       - globals.set:
           id: save_rinse_time
@@ -940,6 +1205,17 @@ script:
           value: !lambda |-
             return id(run_time_total);
       - component.update: clack_total_run_time
+      - if:
+          condition:
+            lambda: 'return id(motor_timeout_in_cycle);'
+          then:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_unconfirmed
+          else:
+            - event.trigger:
+                id: clack_events
+                event_type: regeneration_completed
       # Idle
       - text_sensor.template.publish:
             id: clack_cycle_step
@@ -968,6 +1244,11 @@ script:
           condition:
             lambda: 'return id(wait_on_delay) == false;'
           then:
+            - lambda: |-
+                if (id(calibration_active)) {
+                  id(calibration_active) = false;
+                  ESP_LOGW("clack", "Flow calibration cancelled because regeneration started");
+                }
             - if:
                 condition:
                   lambda: 'return id(clack_select_cycle).current_option() == "${clack_pre_fill_no_2nd_backwash}";'
@@ -1020,6 +1301,11 @@ interval:
 
 binary_sensor:
   - platform: template
+    name: "Valve power sensor fault"
+    entity_category: diagnostic
+    lambda: 'return !id(ch1_power).has_state() || !isfinite(id(ch1_power).get_raw_state());'
+
+  - platform: template
     name: ${clack_motor_running}
     id: bin_sens_motor_run
     internal: false
@@ -1041,6 +1327,16 @@ binary_sensor:
             binary_sensor.is_on: clack_water_flowing
           then:
             - script.execute: check_leakage
+          else:
+            - script.stop: check_leakage
+            - if:
+                condition:
+                  lambda: 'return id(leakage_detected);'
+                then:
+                  - lambda: 'id(leakage_detected) = false;'
+                  - event.trigger:
+                      id: clack_events
+                      event_type: leakage_cleared
 
   - platform: template
     name: ${clack_water_leakage}
@@ -1417,6 +1713,9 @@ sensor:
       }
       float resthours = (id(regen_last) - id(sntp_time).now().timestamp) / 3600 + (id(clack_capacity_days).state * 24);
       float capdays = id(clack_capacity_days).state * 24;
+      if (!id(sntp_time).now().is_valid() || !isfinite(capdays) || capdays <= 0) {
+        return NAN;
+      }
       float procent = (resthours / capdays) *100;
       return procent;
     filters:
@@ -1566,6 +1865,24 @@ select:
 ##
 # Text sensors with general information.
 text_sensor:
+  - platform: template
+    name: "Last motor pulse"
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      if (id(last_motor_pulse_time) <= 0) return std::string("Unknown");
+      time_t timestamp = id(last_motor_pulse_time);
+      char buffer[32];
+      strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", localtime(&timestamp));
+      return std::string(buffer);
+
+  - platform: template
+    name: "Last motor pulse timeout"
+    id: clack_last_motor_timeout
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: 'return id(last_motor_timeout);'
+
   ##
   # Expose ESPHome version as sensor.
   - platform: version
@@ -1605,7 +1922,7 @@ text_sensor:
       int64_t regen_last_time = id(regen_last);
       int64_t current_time = id(sntp_time).now().timestamp;
 
-      if (regen_last_time == 0) {
+      if (regen_last_time <= 0 || !id(sntp_time).now().is_valid()) {
         return {"Unknown"};
       }
 
@@ -1635,7 +1952,7 @@ text_sensor:
     update_interval: 600s
     lambda: |-
       char str[32];
-      if(id(resinclean_last) == 0){
+      if(id(resinclean_last) <= 0 || !id(sntp_time).now().is_valid()){
         return {"Unknown"};
       }
       int hours = (id(resinclean_last) - id(sntp_time).now().timestamp) / 3600 + (id(resinclean_capacity_days).state * 24);
@@ -1870,6 +2187,19 @@ text_sensor:
 ##
 # imput numbers as sliders for setting the dimensions of the tank and level alarm.
 number:
+  - platform: template
+    name: "Calibration volume"
+    id: clack_calibration_volume
+    icon: mdi:beaker-outline
+    optimistic: true
+    entity_category: config
+    mode: box
+    min_value: 0.1
+    max_value: 100
+    step: 0.1
+    initial_value: 1
+    unit_of_measurement: gal
+
   ##
   # Set pulse per gallons flowmeter
   - platform: template
@@ -1880,7 +2210,7 @@ number:
     mode: box
     step: 0.05
     entity_category: config
-    min_value: 0
+    min_value: 0.05
     max_value: 75
     initial_value: 62.00
     restore_value: yes

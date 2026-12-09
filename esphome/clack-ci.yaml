@@ -1,0 +1,32 @@
+substitutions:
+  name: clack-ci
+  friendly_name: Clack CI
+  timezone: "America/New_York"
+  salt_level_update_interval: 30s
+  watermeter_update_interval: 600s
+  tank_percentage_update_interval: 600s
+  clack_height_update_interval: 600s
+
+packages:
+  labels: !include clack_ws1_usa/.clack-labels-en.yaml
+  board: !include clack_ws1_usa/board-esp32-atom-s3.yaml
+  base: !include clack_ws1_usa/.clack-base.yaml
+  tof: !include clack_ws1_usa/.tof2.yaml
+  optional: !include clack_ws1_usa/.clack-optional.yaml
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+
+ota:
+  platform: esphome
+
+logger:
+  baud_rate: 0

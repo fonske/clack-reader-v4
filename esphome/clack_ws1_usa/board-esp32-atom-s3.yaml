@@ -87,6 +87,93 @@ switch:
 
 button:
   - platform: template
+    name: "Start flow calibration"
+    entity_category: config
+    on_press:
+      then:
+        - if:
+            condition:
+              lambda: |-
+                return !id(wait_on_delay) && !id(water_meter_freeze) &&
+                    id(clack_flow_rate).has_state() && id(clack_flow_rate).state == 0 &&
+                    id(clack_pulse_total_raw).has_state() &&
+                    isfinite(id(clack_pulse_total_raw).state) &&
+                    id(clack_pulse_total_raw).state >= 0 &&
+                    id(clack_pulse_total_raw).state < 16777216.0f;
+            then:
+              - lambda: |-
+                  id(calibration_start_pulses) = static_cast<uint32_t>(id(clack_pulse_total_raw).state);
+                  id(calibration_active) = true;
+                  ESP_LOGI("clack", "Flow calibration started; measure water and set Calibration volume before finishing");
+            else:
+              - logger.log:
+                  level: WARN
+                  format: "Cannot start flow calibration: stop flow and check regeneration and pulse counter"
+
+  - platform: template
+    name: "Finish flow calibration"
+    entity_category: config
+    on_press:
+      then:
+        - lambda: |-
+            if (!id(calibration_active) || id(wait_on_delay) || id(water_meter_freeze) ||
+                !id(clack_flow_rate).has_state() || id(clack_flow_rate).state != 0 ||
+                !id(clack_pulse_total_raw).has_state() ||
+                !isfinite(id(clack_pulse_total_raw).state) ||
+                id(clack_pulse_total_raw).state >= 16777216.0f ||
+                id(clack_pulse_total_raw).state < id(calibration_start_pulses) ||
+                !isfinite(id(clack_calibration_volume).state) || id(clack_calibration_volume).state <= 0) {
+              ESP_LOGW("clack", "Cannot finish flow calibration: stop flow, check regeneration, and enter a valid volume");
+              return;
+            }
+            const uint32_t current = static_cast<uint32_t>(id(clack_pulse_total_raw).state);
+            const uint32_t pulses = current - id(calibration_start_pulses);
+            const float ppg = roundf((pulses / id(clack_calibration_volume).state) * 20.0f) / 20.0f;
+            if (ppg < 0.05f || ppg > 75.0f) {
+              ESP_LOGW("clack", "Flow calibration result is out of range; calibration unchanged");
+              return;
+            }
+            auto call = id(clack_set_pulse_per_gallon).make_call();
+            call.set_value(ppg);
+            call.perform();
+            id(calibration_active) = false;
+            ESP_LOGI("clack", "Flow calibration updated to %.2f pulses per gallon", ppg);
+
+  - platform: template
+    name: "Calibrate full salt distance"
+    entity_category: config
+    on_press:
+      then:
+        - lambda: |-
+            const float distance = roundf(id(distance_in).state * 2.0f) / 2.0f;
+            if (id(clack_salt_sensor_fault).state || !isfinite(distance) || distance < 0 || distance > 40 ||
+                !isfinite(id(clack_saltlevel_height_max).state) ||
+                distance >= id(clack_saltlevel_height_max).state) {
+              ESP_LOGW("clack", "Cannot calibrate full salt distance: measurement is unavailable or outside the valid range");
+              return;
+            }
+            auto call = id(clack_saltlevel_height_min).make_call();
+            call.set_value(distance);
+            call.perform();
+
+  - platform: template
+    name: "Calibrate empty salt distance"
+    entity_category: config
+    on_press:
+      then:
+        - lambda: |-
+            const float distance = roundf(id(distance_in).state * 2.0f) / 2.0f;
+            if (id(clack_salt_sensor_fault).state || !isfinite(distance) || distance > 330 ||
+                !isfinite(id(clack_saltlevel_height_min).state) ||
+                distance <= id(clack_saltlevel_height_min).state) {
+              ESP_LOGW("clack", "Cannot calibrate empty salt distance: measurement is unavailable or outside the valid range");
+              return;
+            }
+            auto call = id(clack_saltlevel_height_max).make_call();
+            call.set_value(distance);
+            call.perform();
+
+  - platform: template
     name: ${clack_use_tst_but}
     id: clack_use_tst_but
     on_press:
@@ -101,47 +188,72 @@ button:
     name: ${clack_resinclean_reset_button}
     id: clack_resinclean_reset_button
     on_press:
-      - globals.set:
-          id: resinclean_last
-          value: !lambda |-
-            return id(sntp_time).now().timestamp;
-      - text_sensor.template.publish:
-          id: clack_resinclean_last
-          state: !lambda |-
-            char str[32];
-            time_t currTime = id(sntp_time).now().timestamp;
-            strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
-            id(resinclean_date_last) = str;
-            return  { str };
-      - component.update: time_to_resinclean #set down counter
+      - if:
+          condition:
+            lambda: 'return id(sntp_time).now().is_valid();'
+          then:
+            - globals.set:
+                id: resinclean_last
+                value: !lambda 'return id(sntp_time).now().timestamp;'
+            - text_sensor.template.publish:
+                id: clack_resinclean_last
+                state: !lambda |-
+                  char str[32];
+                  time_t currTime = id(sntp_time).now().timestamp;
+                  strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
+                  id(resinclean_date_last) = str;
+                  return {str};
+            - component.update: time_to_resinclean
+            - event.trigger:
+                id: clack_events
+                event_type: resin_cleaned
+          else:
+            - logger.log:
+                level: WARN
+                format: "Cannot record resin cleaning: time has not synchronized"
 
   - platform: template
     name: ${clack_reset_but_last_dist}
     id: clack_reset_but_last_dist
     on_press:
       then:
-        - globals.set:
-            id: last_distance
-            value: !lambda |-
-              return id(distance_in).state;
-        - sensor.template.publish:
-            id: clack_distance
-            state: !lambda |-
-              return id(last_distance_in).state;
-        - text_sensor.template.publish:
-            id: clack_saltfill_last
-            state: !lambda |-
-              char str[32];
-              time_t currTime = id(sntp_time).now().timestamp;
-              strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
-              id(fill_last) = str;
-              return  { str };
+        - if:
+            condition:
+              lambda: 'return !id(clack_salt_sensor_fault).state && isfinite(id(distance_in).state) && id(sntp_time).now().is_valid();'
+            then:
+              - globals.set:
+                  id: last_distance
+                  value: !lambda 'return id(distance_in).state;'
+              - sensor.template.publish:
+                  id: clack_distance
+                  state: !lambda 'return id(last_distance);'
+              - text_sensor.template.publish:
+                  id: clack_saltfill_last
+                  state: !lambda |-
+                    char str[32];
+                    time_t currTime = id(sntp_time).now().timestamp;
+                    strftime(str, sizeof(str), "%a %d %b %H:%M", localtime(&currTime));
+                    id(fill_last) = str;
+                    return {str};
+              - event.trigger:
+                  id: clack_events
+                  event_type: salt_filled
+            else:
+              - logger.log:
+                  level: WARN
+                  format: "Cannot record salt fill: sensor reading or time is unavailable"
 
   - platform: template
     name: ${clack_regen_stop_script}
     id: clack_regen_stop_script
     on_press:
       then:
+        - script.stop: chlorinator_start
+        - if:
+            condition:
+              lambda: 'return id(clack_select_chl_or_dpsw).current_option() == "${clack_chlorinator}";'
+            then:
+              - switch.turn_off: chlorinator_relay
         - script.stop: cycle_steps_4cycle_pre
         - script.stop: cycle_steps_5cycle_pre
         - script.stop: cycle_steps_4cycle_post
@@ -158,3 +270,6 @@ button:
         - component.update: timer2
         - lambda: 'id(wait_on_delay) = false;'
         - lambda: 'id(water_meter_freeze) = false;'
+        - event.trigger:
+            id: clack_events
+            event_type: regeneration_stopped

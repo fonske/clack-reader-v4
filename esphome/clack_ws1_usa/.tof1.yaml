@@ -3,6 +3,25 @@
 ## https://shop.m5stack.com/products/tof-sensor-unit
 ## Actual measurement is in centimeters (converted to inch)
 
+globals:
+  - id: salt_sensor_last_read
+    type: uint32_t
+    initial_value: '0'
+  - id: salt_sensor_seen
+    type: bool
+    initial_value: 'false'
+
+binary_sensor:
+  - platform: template
+    name: "Salt sensor fault"
+    id: clack_salt_sensor_fault
+    entity_category: diagnostic
+    lambda: |-
+      if (id(salt_sensor_seen) && millis() - id(salt_sensor_last_read) > 30000)
+        id(salt_sensor_seen) = false;
+      return !id(salt_sensor_seen) ||
+          !id(distance_in).has_state() || !isfinite(id(distance_in).get_raw_state());
+
 sensor:
 # VL53L0X TOF               
   - platform: vl53l0x
@@ -17,13 +36,11 @@ sensor:
     address: 0x29
     update_interval: 10s
     long_range: false
-    filters:
+    on_raw_value:
       - lambda: |-
-          if (isnan(x)) {
-            return 0;
-          } else {
-            return x;
-          }
+          id(salt_sensor_last_read) = millis();
+          id(salt_sensor_seen) = true;
+    filters:
       - lambda: return (x*100);
       - clamp:
           min_value: 0.0
@@ -37,7 +54,10 @@ sensor:
       - lambda: return (x* 0.39370079); # cm to inch
     on_value:
       then:
-        - sensor.template.publish:
-            id: clack_distance
-            state: !lambda |-
-              return id(distance_in).state;
+        - if:
+            condition:
+              lambda: 'return isfinite(x);'
+            then:
+              - sensor.template.publish:
+                  id: clack_distance
+                  state: !lambda 'return x;'
