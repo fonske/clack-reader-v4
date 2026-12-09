@@ -22,6 +22,21 @@ utility_meter:
 #AUTOMATIONS
 #-----------
 automation:
+  - id: regeneration_fault_notify
+    alias: Water softener - Regeneration fault notify
+    description: ''
+    trigger:
+    - platform: state
+      entity_id: sensor.clack_cycle_step
+      to: Fault
+    action:
+    - action: notify.mobile_app_iphone_van_a_c_a
+      data:
+        title: "Water softener fault"
+        message: "Regeneration stopped: {{ states('sensor.clack_cycle_error') }}"
+    initial_state: 'true'
+    mode: restart
+
   #------------------------------------------------------------------
   # Extra option: Salt level alarm
   # Fill in your own mobile_app_iphone_van_xxx in. (as an example)            

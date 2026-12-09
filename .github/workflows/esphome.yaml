@@ -1,0 +1,29 @@
+name: ESPHome validation
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install ESPHome
+        run: python3 -m pip install esphome
+      - name: Create disposable test secrets
+        working-directory: esphome
+        run: |
+          cat > secrets.yaml <<'EOF'
+          wifi_ssid: "ci-test"
+          wifi_password: "ci-test-password"
+          clack_ap_password: "ci-test-password"
+          web_server_username: "clack"
+          web_server_password: "ci-test-password"
+          EOF
+          printf 'api_encryption_key: "%s"\n' "$(openssl rand -base64 32)" >> secrets.yaml
+      - name: Compile firmware
+        run: esphome compile esphome/clack.ci.yaml

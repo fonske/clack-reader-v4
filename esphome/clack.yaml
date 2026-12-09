@@ -8,6 +8,9 @@ substitutions:
   salt_level_update_interval: 30s
   watermeter_update_interval: 600s # 10 minutes
   clack_height_update_interval: 600s
+  tds_one_wire_pin: GPIO2
+  tds_adc_pin: GPIO1
+  tds_temperature_address: "0xcc0b228090731328"
 
 ### In order to use other language fix clack-label filename below:
 ### Currently supported languages are: en (English), nl (Dutch) and fr (French).
@@ -19,7 +22,7 @@ packages:
   remote_package:
     url: https://github.com/fonske/clack-reader-v4
     ref: main
-    refresh: 0s
+    refresh: 1d
     files: [
       esphome/clack_dv/.clack-base.yaml,
 #      esphome/clack_dv/.tof1.yaml,
@@ -29,6 +32,7 @@ packages:
 #      esphome/clack_dv/.clack-labels-nl.yaml,
       esphome/clack_dv/.clack-labels-en.yaml,
       esphome/clack_dv/board-esp32-atom-s3.yaml,
+#      esphome/clack_dv/.tds.yaml,
     ]
 
 ## for developing/testing, uncomment local includes and comment out above remote_package packages part.
@@ -63,13 +67,12 @@ wifi:
   # Enable fallback hotspot (captive portal) in case wifi connection fails
   ap:
     ssid: "${name}"
-    password: "configesp"
+    password: !secret clack_ap_password
     ap_timeout: 30s
 
 # Enable Over The Air Updates
 ota:
   platform: esphome
-#  password: !secret clack_ota_password
 
 # Enable captive portal
 captive_portal:
@@ -92,3 +95,7 @@ logger:
 # Enable Web server.
 web_server:
   port: 80
+  auth:
+    type: digest
+    username: !secret web_server_username
+    password: !secret web_server_password

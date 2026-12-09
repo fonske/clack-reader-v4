@@ -104,6 +104,36 @@ switch:
     entity_category: config
 
 button:
+  # Button "clack_reset_water_meter"
+  - platform: template
+    name: ${clack_reset_water_meter}
+    id: clack_reset_water_meter
+    on_press:
+      then:
+        - script.execute: reset_water_meter
+        - lambda: 'id(totalWaterUsage) = 0.0;'
+        - component.update: clack_watermeter_total
+
+  # Button "clack_reset_cycle_fault"
+  - platform: template
+    name: ${clack_reset_cycle_fault}
+    id: clack_reset_cycle_fault
+    on_press:
+      then:
+        - lambda: |-
+            id(cycle_step) = "Idle";
+            id(cycle_error) = "None";
+            id(wait_on_delay) = false;
+            id(water_meter_freeze) = false;
+            id(start_time) = 0;
+            id(start_time_total) = 0;
+            id(motor_run) = false;
+        - switch.turn_off: chlorinator_relay
+        - script.stop: chlorinator_start
+        - script.execute: reset_cycle_steps
+        - component.update: clack_cycle_step
+        - component.update: clack_cycle_error
+
   # Button "clack_use_tst_but"
   - platform: template
     name: ${clack_use_tst_but}
@@ -146,6 +176,8 @@ button:
     id: clack_regen_stop_script
     on_press:
       then:
+        - script.stop: chlorinator_start
+        - switch.turn_off: chlorinator_relay
         - script.stop: cycle_steps_post_upflow
         - script.stop: cycle_steps_pre_upflow
         - script.stop: cycle_steps_post_downflow
@@ -164,7 +196,7 @@ light:
     name: Status led
     icon: mdi:lightbulb
     internal: true # Hides from Home Assistant
-    rgb_order: GRB
+    channel_colors: GRB
     pin: 35
     num_leds: 4
     chipset: ws2812
